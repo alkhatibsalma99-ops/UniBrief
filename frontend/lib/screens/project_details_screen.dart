@@ -3307,9 +3307,26 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
           const SizedBox(height: 8),
 
           // Preserve the original source quotation.
-          SelectableText(
-            evidence,
-            style: const TextStyle(fontSize: 14.0, height: 1.5),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Theme.of(context).dividerColor),
+            ),
+            child: SelectionArea(
+              child: Text(
+                evidence,
+                softWrap: true,
+                textAlign: TextAlign.start,
+                style: TextStyle(
+                  fontSize: 14.0,
+                  height: 1.5,
+                  color: Theme.of(context).colorScheme.onSurface,
+                ),
+              ),
+            ),
           ),
         ],
       ),
