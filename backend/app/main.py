@@ -1,4 +1,4 @@
-
+﻿
 import os
 import uuid
 from datetime import datetime, timezone
@@ -2056,6 +2056,35 @@ def check_submission(
             )
 
             if report.get("can_persist") is not True:
+                print(
+                    "[SUBMISSION DEBUG]",
+                    {
+                        "statistics": report.get("statistics"),
+                        "validation_errors": [
+                            {
+                                "index": item.get("index"),
+                                "errors": item.get("errors"),
+                            }
+                            for item in report.get(
+                                "invalid_results", []
+                            )
+                        ],
+                        "missing_ids": report.get(
+                            "missing_requirement_ids"
+                        ),
+                        "duplicate_ids": report.get(
+                            "duplicate_requirement_ids"
+                        ),
+                        "unknown_ids": report.get(
+                            "unknown_requirement_ids"
+                        ),
+                        "unvalidated_ids": report.get(
+                            "unvalidated_requirement_ids"
+                        ),
+                    },
+                    flush=True,
+                )
+
                 raise HTTPException(
                     status_code=502,
                     detail=(
