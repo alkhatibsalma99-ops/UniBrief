@@ -13,6 +13,10 @@ load_dotenv()
 client = OpenAI(
     api_key=os.getenv("OPENAI_API_KEY")
 )
+submission_client = client.with_options(
+    timeout=150.0,
+    max_retries=0,
+)
 
 MODEL = "gpt-5.6-luna"
 
@@ -654,7 +658,7 @@ Return only the structured result.
 # ==========================================
 
 
-def check_submission_with_evidence(
+def _check_submission_once(
     pages: list[dict],
     requirements: list[dict],
 ) -> dict:
@@ -1316,7 +1320,7 @@ statistics are calculated by the application.
     # STEP 3: STRUCTURED AI REQUEST
     # ======================================
 
-    response = client.responses.create(
+    response = submission_client.responses.create(
         model=MODEL,
 
         instructions=instructions,
@@ -1474,3 +1478,166 @@ statistics are calculated by the application.
     )
 
     return validated_report
+
+# ==========================================
+# SUBMISSION SELECTIVE RETRY
+# ==========================================
+
+MAX_SUBMISSION_RETRIES = 2
+
+SUBMISSION_RESULT_FIELDS = (
+    "requirement_id",
+    "status",
+    "feedback",
+    "source_page",
+    "source_evidence",
+    "suggested_improvement",
+)
+
+
+def check_submission_with_evidence(
+    pages: list[dict],
+    requirements: list[dict],
+) -> dict:
+
+    from app.submission_validator import (
+        validate_submission_results,
+    )
+
+    # STEP 1: Initial evaluation
+
+    report = _check_submission_once(
+        pages=pages,
+        requirements=requirements,
+    )
+
+    if report.get("can_persist") is True:
+        return report
+
+    if report.get("unknown_requirement_ids"):
+        return report
+
+    # STEP 2: Preserve validated results
+
+    accepted_results = {}
+
+    for result in report.get("results", []):
+
+        requirement_id = result["requirement_id"]
+
+        accepted_results[requirement_id] = {
+            field: result[field]
+            for field in SUBMISSION_RESULT_FIELDS
+        }
+
+    # Duplicate IDs must be evaluated again.
+
+    for requirement_id in report.get(
+        "duplicate_requirement_ids", []
+    ):
+        accepted_results.pop(requirement_id, None)
+
+    expected_ids = {
+        requirement["id"]
+        for requirement in requirements
+    }
+
+    # STEP 3: Selective retry
+
+    for attempt in range(
+        1, MAX_SUBMISSION_RETRIES + 1
+    ):
+
+        pending_ids = (
+            expected_ids - set(accepted_results)
+        )
+
+        if not pending_ids:
+            break
+
+        pending_requirements = [
+            requirement
+            for requirement in requirements
+            if requirement["id"] in pending_ids
+        ]
+
+        print(
+            "[SUBMISSION RETRY]",
+            {
+                "attempt": attempt,
+                "pending_count": len(pending_ids),
+                "pending_ids": sorted(pending_ids),
+                "accepted_count": len(accepted_results),
+            },
+            flush=True,
+        )
+
+        retry_report = _check_submission_once(
+            pages=pages,
+            requirements=pending_requirements,
+        )
+        # Reject retry responses containing unknown IDs.
+        if retry_report.get("unknown_requirement_ids"):
+            continue
+
+        # Reject ambiguous duplicate results.
+
+        duplicate_ids = set(
+            retry_report.get(
+                "duplicate_requirement_ids", []
+            )
+        )
+
+        # STEP 4: Merge validated retry results
+
+        for result in retry_report.get(
+            "results", []
+        ):
+
+            requirement_id = result["requirement_id"]
+
+            if requirement_id not in pending_ids:
+                continue
+
+            if requirement_id in duplicate_ids:
+                continue
+
+            accepted_results[requirement_id] = {
+                field: result[field]
+                for field in SUBMISSION_RESULT_FIELDS
+            }
+
+        if expected_ids == set(accepted_results):
+            break
+
+    # STEP 5: Revalidate the complete result set
+
+    merged_results = [
+        accepted_results[requirement["id"]]
+        for requirement in requirements
+        if requirement["id"] in accepted_results
+    ]
+
+    final_report = validate_submission_results(
+        results=merged_results,
+        requirements=requirements,
+        pages=pages,
+    )
+
+    print(
+        "[SUBMISSION RETRY FINAL]",
+        {
+            "can_persist": final_report.get(
+                "can_persist"
+            ),
+            "statistics": final_report.get(
+                "statistics"
+            ),
+            "unvalidated_ids": final_report.get(
+                "unvalidated_requirement_ids"
+            ),
+        },
+        flush=True,
+    )
+
+    return final_report

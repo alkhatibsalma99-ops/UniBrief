@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from app.ai_service import (
-    check_submission_with_evidence,
+    _check_submission_once as check_submission_with_evidence,
 )
 
 
@@ -141,7 +141,7 @@ def evaluate(
     results,
 ):
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=mock_response(results),
     ) as mock_ai:
 
@@ -246,7 +246,7 @@ def test_structured_output_configuration(
     pages, requirements, ai_results
 ):
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=mock_response(ai_results),
     ) as mock_ai:
 
@@ -316,7 +316,7 @@ def test_pages_and_requirements_sent_correctly(
     pages, requirements, ai_results
 ):
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=mock_response(ai_results),
     ) as mock_ai:
 
@@ -346,7 +346,7 @@ def test_unnecessary_fields_are_not_sent(
     )
 
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=mock_response(ai_results),
     ) as mock_ai:
 
@@ -528,7 +528,7 @@ def test_incomplete_ai_response(
     status, pages, requirements, ai_results
 ):
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=mock_response(
             ai_results,
             status=status,
@@ -557,7 +557,7 @@ def test_empty_ai_output(
     )
 
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=response,
     ):
 
@@ -579,7 +579,7 @@ def test_invalid_json(
     )
 
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=response,
     ):
 
@@ -605,7 +605,7 @@ def test_invalid_response_object(
     )
 
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=response,
     ):
 
@@ -627,7 +627,7 @@ def test_missing_results_field(
     )
 
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=response,
     ):
 
@@ -651,7 +651,7 @@ def test_invalid_results_container(
     )
 
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=response,
     ):
 
@@ -665,7 +665,7 @@ def test_ai_service_failure(
     pages, requirements
 ):
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         side_effect=RuntimeError(
             "Simulated AI service failure"
         ),
@@ -690,7 +690,7 @@ def test_empty_pages_do_not_call_ai(
     requirements
 ):
     with patch(
-        "app.ai_service.client.responses.create"
+        "app.ai_service.submission_client.responses.create"
     ) as mock_ai:
 
         with pytest.raises(ValueError):
@@ -705,7 +705,7 @@ def test_empty_requirements_do_not_call_ai(
     pages
 ):
     with patch(
-        "app.ai_service.client.responses.create"
+        "app.ai_service.submission_client.responses.create"
     ) as mock_ai:
 
         with pytest.raises(ValueError):
@@ -727,7 +727,7 @@ def test_empty_pdf_text_does_not_call_ai(
     ]
 
     with patch(
-        "app.ai_service.client.responses.create"
+        "app.ai_service.submission_client.responses.create"
     ) as mock_ai:
 
         with pytest.raises(ValueError):
@@ -746,7 +746,7 @@ def test_duplicate_requirement_ids_do_not_call_ai(
     )
 
     with patch(
-        "app.ai_service.client.responses.create"
+        "app.ai_service.submission_client.responses.create"
     ) as mock_ai:
 
         with pytest.raises(ValueError):
@@ -767,7 +767,7 @@ def test_invalid_requirement_fields_do_not_call_ai(
     requirements[0][field] = ""
 
     with patch(
-        "app.ai_service.client.responses.create"
+        "app.ai_service.submission_client.responses.create"
     ) as mock_ai:
 
         with pytest.raises(ValueError):
@@ -793,7 +793,7 @@ def test_untrusted_pdf_content_is_sent_as_data(
     pages[2]["text"] += "\n" + injection
 
     with patch(
-        "app.ai_service.client.responses.create",
+        "app.ai_service.submission_client.responses.create",
         return_value=mock_response(ai_results),
     ) as mock_ai:
 

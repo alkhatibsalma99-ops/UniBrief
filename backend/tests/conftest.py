@@ -67,6 +67,11 @@ def protect_external_ai():
     with patch(
         "app.ai_service.client.responses.create",
         side_effect=block_ai_request,
+    ), patch(
+        "app.ai_service.submission_client.responses.create",
+        side_effect=block_ai_request,
+    ), patch(
+        "openai.OpenAI.request",
+        side_effect=block_ai_request,
     ):
-
         yield
