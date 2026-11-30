@@ -1,5 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'project_cache.dart';
+
 class AuthStorage {
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
 
@@ -28,8 +30,14 @@ class AuthStorage {
   }
 
   static Future<void> clearTokens() async {
-    await _storage.delete(key: _accessKey);
-    await _storage.delete(key: _refreshKey);
+    ProjectCache.instance.clear();
+
+    try {
+      await _storage.delete(key: _accessKey);
+      await _storage.delete(key: _refreshKey);
+    } finally {
+      ProjectCache.instance.clear();
+    }
   }
 
   static Future<void> clearToken() async {

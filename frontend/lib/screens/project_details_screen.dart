@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart' as picker;
 
 import '../services/api_service.dart';
 import '../services/error_handler.dart';
+import '../widgets/project_guidance.dart';
 
 class ProjectDetailsScreen extends StatefulWidget {
   final String token;
@@ -424,17 +425,32 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
   // LOAD DATA
   // ==========================================
 
-  Future<void> refreshAll() async {
-    if (fileActionsBusy || checklistBusy) return;
+  Future<void> refreshAll({bool forceRefresh = false}) async {
+    if (!mounted ||
+        fileActionsBusy ||
+        checklistBusy ||
+        isLoadingRequirements ||
+        isLoadingSubmissionResults) {
+      return;
+    }
+
+    final reloadReport = forceRefresh && submissionReport != null;
+
     await Future.wait([
-      loadFiles(),
-      loadRequirements(),
-      loadChecklist(),
-      loadSubmissionResults(),
+      loadFiles(forceRefresh: forceRefresh),
+      loadRequirements(forceRefresh: forceRefresh),
+      loadChecklist(forceRefresh: forceRefresh),
+      loadSubmissionResults(forceRefresh: forceRefresh),
     ]);
+
+    if (!mounted) return;
+
+    if (reloadReport && selectedReportFileId != null && filesError == null) {
+      await loadReport(forceRefresh: true);
+    }
   }
 
-  Future<void> loadFiles() async {
+  Future<void> loadFiles({bool forceRefresh = false}) async {
     if (!mounted) return;
 
     setState(() {
@@ -446,6 +462,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
       final result = await ApiService.getProjectFiles(
         widget.token,
         widget.projectId,
+        forceRefresh: forceRefresh,
       );
 
       if (!mounted) return;
@@ -469,6 +486,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
       });
     } catch (e) {
       if (!mounted) return;
+
       setState(() => filesError = friendlyError(e));
     } finally {
       if (mounted) {
@@ -477,7 +495,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
     }
   }
 
-  Future<void> loadRequirements() async {
+  Future<void> loadRequirements({bool forceRefresh = false}) async {
     if (!mounted) return;
 
     setState(() {
@@ -489,14 +507,17 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
       final result = await ApiService.getRequirements(
         widget.token,
         widget.projectId,
+        forceRefresh: forceRefresh,
       );
 
       if (!mounted) return;
 
       setState(() => requirements = result);
+
       _scheduleTranslation();
     } catch (e) {
       if (!mounted) return;
+
       setState(() => requirementsError = friendlyError(e));
     } finally {
       if (mounted) {
@@ -505,7 +526,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
     }
   }
 
-  Future<void> loadChecklist() async {
+  Future<void> loadChecklist({bool forceRefresh = false}) async {
     if (!mounted) return;
 
     setState(() {
@@ -517,14 +538,17 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
       final result = await ApiService.getChecklist(
         widget.token,
         widget.projectId,
+        forceRefresh: forceRefresh,
       );
 
       if (!mounted) return;
 
       setState(() => checklist = result);
+
       _scheduleTranslation();
     } catch (e) {
       if (!mounted) return;
+
       setState(() => checklistError = friendlyError(e));
     } finally {
       if (mounted) {
@@ -533,7 +557,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
     }
   }
 
-  Future<void> loadSubmissionResults() async {
+  Future<void> loadSubmissionResults({bool forceRefresh = false}) async {
     if (!mounted) return;
 
     setState(() {
@@ -545,14 +569,17 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
       final result = await ApiService.getSubmissionResults(
         widget.token,
         widget.projectId,
+        forceRefresh: forceRefresh,
       );
 
       if (!mounted) return;
 
       setState(() => submissionResults = result);
+
       _scheduleTranslation();
     } catch (e) {
       if (!mounted) return;
+
       setState(() => submissionError = friendlyError(e));
     } finally {
       if (mounted) {
@@ -595,7 +622,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
 
       if (!mounted) return;
 
-      await loadFiles();
+      await loadFiles(forceRefresh: true);
 
       if (!mounted) return;
 
@@ -675,7 +702,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
 
       if (!mounted) return;
 
-      await loadFiles();
+      await loadFiles(forceRefresh: true);
 
       if (!mounted) return;
 
@@ -783,16 +810,13 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
         submissionResults = [];
       });
 
-      await loadFiles();
-      if (!mounted) return;
+      await Future.wait([
+        loadFiles(forceRefresh: true),
+        loadRequirements(forceRefresh: true),
+        loadChecklist(forceRefresh: true),
+        loadSubmissionResults(forceRefresh: true),
+      ]);
 
-      await loadRequirements();
-      if (!mounted) return;
-
-      await loadChecklist();
-      if (!mounted) return;
-
-      await loadSubmissionResults();
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -854,7 +878,16 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
         analyzedFileId = fileId;
       });
 
-      await loadRequirements();
+      setState(() {
+        submissionReport = null;
+        reportError = null;
+      });
+
+      await Future.wait([
+        loadRequirements(forceRefresh: true),
+        loadChecklist(forceRefresh: true),
+        loadSubmissionResults(forceRefresh: true),
+      ]);
 
       if (!mounted) return;
 
@@ -977,7 +1010,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
 
       if (!mounted) return;
 
-      await loadChecklist();
+      await loadChecklist(forceRefresh: true);
     } catch (e) {
       if (!mounted) return;
       showMessage(friendlyError(e), error: true);
@@ -1014,7 +1047,7 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
 
       if (!mounted) return;
 
-      await loadSubmissionResults();
+      await loadSubmissionResults(forceRefresh: true);
 
       if (!mounted) return;
 
@@ -1029,10 +1062,11 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
     }
   }
 
-  Future<void> loadReport() async {
+  Future<void> loadReport({bool forceRefresh = false}) async {
     final fileId = selectedReportFileId;
 
-    if (fileId == null ||
+    if (!mounted ||
+        fileId == null ||
         fileActionsBusy ||
         filesError != null ||
         !hasReportFile(fileId)) {
@@ -1050,14 +1084,17 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
         widget.token,
         widget.projectId,
         fileId,
+        forceRefresh: forceRefresh,
       );
 
       if (!mounted) return;
 
       setState(() => submissionReport = result);
+
       _scheduleTranslation();
     } catch (e) {
       if (!mounted) return;
+
       setState(() => reportError = friendlyError(e));
     } finally {
       if (mounted) {
@@ -1065,7 +1102,6 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
       }
     }
   }
-
   // ==========================================
   // ANALYSIS STATISTICS
   // ==========================================
@@ -1910,6 +1946,9 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
           const SizedBox(height: 8),
 
           ExpansionTile(
+            key: PageStorageKey<String>(
+              'requirement-expansion-${widget.projectId}-${item['id']}',
+            ),
             tilePadding: EdgeInsets.zero,
             childrenPadding: const EdgeInsets.only(bottom: 8),
             leading: const Icon(
@@ -1982,20 +2021,37 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
   }) {
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: ExpansionTile(
-        key: PageStorageKey<String>(title),
-        initiallyExpanded: false,
-        maintainState: true,
-        leading: Icon(icon, color: Colors.deepPurple),
-        title: Text(
-          title,
-          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: Theme.of(context).dividerColor),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, color: Colors.deepPurple),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Divider(),
+            const SizedBox(height: 12),
+            child,
+          ],
         ),
-        childrenPadding: const EdgeInsets.all(16),
-        expandedCrossAxisAlignment: CrossAxisAlignment.start,
-        children: [const Divider(), const SizedBox(height: 8), child],
       ),
     );
   }
@@ -2309,6 +2365,76 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
     );
   }
 
+  Widget buildGuidance(int index) {
+    final titles = [
+      t('Upload your documents', 'Dokumente hochladen', 'رفع المستندات'),
+      t(
+        'Analyze your requirements',
+        'Anforderungen analysieren',
+        'تحليل المتطلبات',
+      ),
+      t('Track your progress', 'Fortschritt verfolgen', 'متابعة تقدمك'),
+      t('Check your submission', 'Abgabe überprüfen', 'فحص التسليم'),
+      t(
+        'Review your final report',
+        'Abschlussbericht ansehen',
+        'مراجعة التقرير النهائي',
+      ),
+    ];
+
+    final descriptions = [
+      t(
+        'Upload the PDF containing your assignment requirements. '
+            'You can also upload your submission PDF here.',
+        'Lade die PDF-Datei mit deinen Aufgabenanforderungen hoch. '
+            'Du kannst hier auch deine Abgabedatei hochladen.',
+        'ارفعي ملف PDF الذي يحتوي على متطلبات المهمة. '
+            'يمكنك أيضاً رفع ملف التسليم هنا.',
+      ),
+      t(
+        'Select your requirements PDF and start the AI analysis. '
+            'Review the extracted requirements and their original evidence.',
+        'Wähle deine Anforderungsdatei und starte die KI-Analyse. '
+            'Überprüfe die extrahierten Anforderungen und Originalbelege.',
+        'اختاري ملف المتطلبات وابدئي التحليل بالذكاء الاصطناعي. '
+            'راجعي المتطلبات المستخرجة والأدلة الأصلية.',
+      ),
+      t(
+        'Generate your checklist and mark tasks as completed '
+            'as you work through your project.',
+        'Erstelle deine Checkliste und markiere erledigte Aufgaben '
+            'während der Projektbearbeitung.',
+        'أنشئي قائمة المهام وحددي المهام المكتملة '
+            'أثناء العمل على مشروعك.',
+      ),
+      t(
+        'Upload or select your submission PDF and check it '
+            'against the extracted requirements.',
+        'Lade deine Abgabedatei hoch oder wähle sie aus '
+            'und prüfe sie anhand der extrahierten Anforderungen.',
+        'ارفعي أو اختاري ملف التسليم وافحصيه '
+            'بناءً على المتطلبات المستخرجة.',
+      ),
+      t(
+        'Open your saved report to review fulfilled, partial, '
+            'missing and unclear requirements. '
+            'Review the evidence before submitting your work.',
+        'Öffne deinen gespeicherten Bericht und überprüfe erfüllte, '
+            'teilweise erfüllte, fehlende und unklare Anforderungen. '
+            'Prüfe die Belege vor der Abgabe.',
+        'افتحي التقرير المحفوظ لمراجعة المتطلبات المحققة '
+            'والجزئية والمفقودة وغير الواضحة. '
+            'راجعي الأدلة قبل تسليم عملك.',
+      ),
+    ];
+
+    return ProjectGuidance(
+      step: index + 1,
+      title: titles[index],
+      description: descriptions[index],
+    );
+  }
+
   // ==========================================
   // MAIN SCREEN
   // ==========================================
@@ -2319,692 +2445,774 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
 
     final progress = checklist.isEmpty ? 0.0 : completed / checklist.length;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFFF7F7FB),
-      appBar: AppBar(
-        title: Text(widget.projectTitle),
-        backgroundColor: Colors.deepPurple,
-        foregroundColor: Colors.white,
-        actions: [
-          languageMenu(),
-          IconButton(
-            tooltip: t('Refresh', 'Aktualisieren', 'تحديث'),
-            icon: const Icon(Icons.refresh),
-            onPressed: refreshAll,
-          ),
-        ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: refreshAll,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
+    final sections = <Widget>[
+      // ==================================
+      // PROJECT FILES
+      // ==================================
+      section(
+        title: t('Project Files', 'Projektdateien', 'ملفات المشروع'),
+        icon: Icons.folder_outlined,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              widget.projectTitle,
-              style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
-            ),
-
-            const SizedBox(height: 8),
-
-            Text(
-              t(
-                'Manage files, AI requirements and submissions.',
-                'Dateien, KI-Anforderungen und Abgaben verwalten.',
-                'إدارة الملفات والمتطلبات والتسليمات.',
-              ),
-            ),
-
-            if (isTranslating && _currentLanguage != 'en') ...[
-              const SizedBox(height: 12),
+            if (isUploading || isAssigningRole || isDeletingFile) ...[
               const LinearProgressIndicator(),
-              const SizedBox(height: 5),
-              Text(
-                t(
-                  'Translating content...',
-                  'Inhalte werden übersetzt...',
-                  'جارٍ ترجمة المحتوى...',
-                ),
-              ),
+              const SizedBox(height: 12),
             ],
 
-            const SizedBox(height: 20),
-
-            // ==================================
-            // PROJECT FILES
-            // ==================================
-            section(
-              title: t('Project Files', 'Projektdateien', 'ملفات المشروع'),
-              icon: Icons.folder_outlined,
+            loadingOrError(
+              loading: isLoadingFiles,
+              error: filesError,
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (isUploading || isAssigningRole || isDeletingFile) ...[
-                    const LinearProgressIndicator(),
-                    const SizedBox(height: 12),
-                  ],
-
-                  loadingOrError(
-                    loading: isLoadingFiles,
-                    error: filesError,
-                    child: Column(
-                      children: [
-                        fileRoleGroup(
-                          role: ApiService.requirementsRole,
-                          title: t(
-                            'Requirements Documents',
-                            'Anforderungsdokumente',
-                            'ملفات المتطلبات',
-                          ),
-                          description: t(
-                            'Upload assignment instructions '
-                                'and requirements for AI analysis.',
-                            'Lade Aufgabenstellungen und '
-                                'Anforderungen zur KI-Analyse hoch.',
-                            'ارفعي تعليمات الأستاذ والمتطلبات '
-                                'لتحليلها بالذكاء الاصطناعي.',
-                          ),
-                          icon: Icons.description_outlined,
-                          color: Colors.deepPurple,
-                          uploadLabel: t(
-                            'Upload Requirements PDF',
-                            'Anforderungs-PDF hochladen',
-                            'رفع ملف المتطلبات PDF',
-                          ),
-                        ),
-
-                        fileRoleGroup(
-                          role: ApiService.submissionRole,
-                          title: t(
-                            'Submission Documents',
-                            'Abgabedokumente',
-                            'ملفات الحل والتسليم',
-                          ),
-                          description: t(
-                            'Upload your solution to check '
-                                'it against the requirements.',
-                            'Lade deine Lösung hoch, um sie '
-                                'mit den Anforderungen abzugleichen.',
-                            'ارفعي الحل الخاص بك لفحصه '
-                                'ومقارنته بالمتطلبات.',
-                          ),
-                          icon: Icons.fact_check_outlined,
-                          color: Colors.teal,
-                          uploadLabel: t(
-                            'Upload Submission PDF',
-                            'Abgabe-PDF hochladen',
-                            'رفع ملف التسليم PDF',
-                          ),
-                        ),
-
-                        if (filesByRole(ApiService.unclassifiedRole).isNotEmpty)
-                          fileRoleGroup(
-                            role: ApiService.unclassifiedRole,
-                            title: t(
-                              'Unclassified Files',
-                              'Nicht zugeordnete Dateien',
-                              'الملفات غير المصنفة',
-                            ),
-                            description: t(
-                              'Assign a role to your existing '
-                                  'PDF files before using them.',
-                              'Ordne vorhandene PDF-Dateien '
-                                  'einem Dateityp zu.',
-                              'حددي نوع الملفات القديمة '
-                                  'قبل استخدامها.',
-                            ),
-                            icon: Icons.folder_outlined,
-                            color: Colors.orange.shade800,
-                          ),
-                      ],
+                  fileRoleGroup(
+                    role: ApiService.requirementsRole,
+                    title: t(
+                      'Requirements Documents',
+                      'Anforderungsdokumente',
+                      'ملفات المتطلبات',
+                    ),
+                    description: t(
+                      'Upload assignment instructions '
+                          'and requirements for AI analysis.',
+                      'Lade Aufgabenstellungen und '
+                          'Anforderungen zur KI-Analyse hoch.',
+                      'ارفعي تعليمات الأستاذ والمتطلبات '
+                          'لتحليلها بالذكاء الاصطناعي.',
+                    ),
+                    icon: Icons.description_outlined,
+                    color: Colors.deepPurple,
+                    uploadLabel: t(
+                      'Upload Requirements PDF',
+                      'Anforderungs-PDF hochladen',
+                      'رفع ملف المتطلبات PDF',
                     ),
                   ),
 
-                  if (filesError != null)
-                    TextButton.icon(
-                      onPressed: fileActionsBusy ? null : loadFiles,
-                      icon: const Icon(Icons.refresh),
-                      label: Text(
-                        t('Retry', 'Erneut versuchen', 'إعادة المحاولة'),
+                  fileRoleGroup(
+                    role: ApiService.submissionRole,
+                    title: t(
+                      'Submission Documents',
+                      'Abgabedokumente',
+                      'ملفات الحل والتسليم',
+                    ),
+                    description: t(
+                      'Upload your solution to check '
+                          'it against the requirements.',
+                      'Lade deine Lösung hoch, um sie '
+                          'mit den Anforderungen abzugleichen.',
+                      'ارفعي الحل الخاص بك لفحصه '
+                          'ومقارنته بالمتطلبات.',
+                    ),
+                    icon: Icons.fact_check_outlined,
+                    color: Colors.teal,
+                    uploadLabel: t(
+                      'Upload Submission PDF',
+                      'Abgabe-PDF hochladen',
+                      'رفع ملف التسليم PDF',
+                    ),
+                  ),
+
+                  if (filesByRole(ApiService.unclassifiedRole).isNotEmpty)
+                    fileRoleGroup(
+                      role: ApiService.unclassifiedRole,
+                      title: t(
+                        'Unclassified Files',
+                        'Nicht zugeordnete Dateien',
+                        'الملفات غير المصنفة',
                       ),
+                      description: t(
+                        'Assign a role to your existing '
+                            'PDF files before using them.',
+                        'Ordne vorhandene PDF-Dateien '
+                            'einem Dateityp zu.',
+                        'حددي نوع الملفات القديمة '
+                            'قبل استخدامها.',
+                      ),
+                      icon: Icons.folder_outlined,
+                      color: Colors.orange.shade800,
                     ),
                 ],
               ),
             ),
 
-            // ==================================
-            // AI REQUIREMENTS
-            // ==================================
-            section(
-              title: t(
-                'AI Requirements',
-                'KI-Anforderungen',
-                'المتطلبات بالذكاء الاصطناعي',
+            if (filesError != null)
+              TextButton.icon(
+                onPressed: fileActionsBusy ? null : loadFiles,
+                icon: const Icon(Icons.refresh),
+                label: Text(t('Retry', 'Erneut versuchen', 'إعادة المحاولة')),
               ),
-              icon: Icons.auto_awesome,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  fileSelector(
-                    role: ApiService.requirementsRole,
-                    value: selectedFileId,
-                    onChanged: (id) {
-                      setState(() {
-                        selectedFileId = id;
-                        analysisSummary = null;
-                        analyzedFileId = null;
-                      });
-                    },
-                  ),
+          ],
+        ),
+      ),
 
-                  const SizedBox(height: 12),
+      // ==================================
+      // AI REQUIREMENTS
+      // ==================================
+      section(
+        title: t(
+          'AI Requirements',
+          'KI-Anforderungen',
+          'المتطلبات بالذكاء الاصطناعي',
+        ),
+        icon: Icons.auto_awesome,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            fileSelector(
+              role: ApiService.requirementsRole,
+              value: selectedFileId,
+              onChanged: (id) {
+                setState(() {
+                  selectedFileId = id;
+                  analysisSummary = null;
+                  analyzedFileId = null;
+                });
+              },
+            ),
 
-                  ElevatedButton.icon(
-                    onPressed:
-                        fileActionsBusy ||
-                            filesError != null ||
-                            !hasFileRole(
-                              selectedFileId,
-                              ApiService.requirementsRole,
-                            )
-                        ? null
-                        : analyzePdf,
-                    icon: const Icon(Icons.auto_awesome),
-                    label: Text(
-                      isAnalyzing
-                          ? t(
-                              'Analyzing...',
-                              'Analyse läuft...',
-                              'جارٍ التحليل...',
-                            )
-                          : t(
-                              'Analyze PDF with AI',
-                              'PDF mit KI analysieren',
-                              'تحليل PDF بالذكاء الاصطناعي',
-                            ),
-                    ),
-                  ),
+            const SizedBox(height: 12),
 
-                  const SizedBox(height: 16),
+            ElevatedButton.icon(
+              onPressed:
+                  fileActionsBusy ||
+                      filesError != null ||
+                      !hasFileRole(selectedFileId, ApiService.requirementsRole)
+                  ? null
+                  : analyzePdf,
+              icon: const Icon(Icons.auto_awesome),
+              label: Text(
+                isAnalyzing
+                    ? t('Analyzing...', 'Analyse läuft...', 'جارٍ التحليل...')
+                    : t(
+                        'Analyze PDF with AI',
+                        'PDF mit KI analysieren',
+                        'تحليل PDF بالذكاء الاصطناعي',
+                      ),
+              ),
+            ),
 
-                  if (isAnalyzing) ...[
-                    const LinearProgressIndicator(),
-                    const SizedBox(height: 16),
-                  ],
+            const SizedBox(height: 16),
 
-                  buildAnalysisSummary(),
+            if (isAnalyzing) ...[
+              const LinearProgressIndicator(),
+              const SizedBox(height: 16),
+            ],
 
-                  loadingOrError(
-                    loading: isLoadingRequirements,
-                    error: requirementsError,
-                    child: requirements.isEmpty
-                        ? Text(
-                            t(
-                              'No requirements extracted yet.',
-                              'Noch keine Anforderungen extrahiert.',
-                              'لم يتم استخراج متطلبات بعد.',
-                            ),
-                          )
-                        : Column(
-                            children: requirements.asMap().entries.map((entry) {
-                              final item = entry.value;
+            buildAnalysisSummary(),
 
-                              final title = item is Map
-                                  ? (item['title'] ??
-                                            item['text'] ??
-                                            item['requirement_text'] ??
-                                            '')
-                                        .toString()
-                                  : getText(item);
+            loadingOrError(
+              loading: isLoadingRequirements,
+              error: requirementsError,
+              child: requirements.isEmpty
+                  ? Text(
+                      t(
+                        'No requirements extracted yet.',
+                        'Noch keine Anforderungen extrahiert.',
+                        'لم يتم استخراج متطلبات بعد.',
+                      ),
+                    )
+                  : Column(
+                      children: requirements.asMap().entries.map((entry) {
+                        final item = entry.value;
 
-                              final description = item is Map
-                                  ? (item['description'] ?? '').toString()
-                                  : '';
+                        final title = item is Map
+                            ? (item['title'] ??
+                                      item['text'] ??
+                                      item['requirement_text'] ??
+                                      '')
+                                  .toString()
+                            : getText(item);
 
-                              return Card(
-                                margin: const EdgeInsets.only(bottom: 12),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(14),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
+                        final description = item is Map
+                            ? (item['description'] ?? '').toString()
+                            : '';
+
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    CircleAvatar(
+                                      backgroundColor: Colors.deepPurple,
+                                      foregroundColor: Colors.white,
+                                      child: Text('${entry.key + 1}'),
+                                    ),
+
+                                    const SizedBox(width: 12),
+
+                                    Expanded(
+                                      child: Column(
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          CircleAvatar(
-                                            backgroundColor: Colors.deepPurple,
-                                            foregroundColor: Colors.white,
-                                            child: Text('${entry.key + 1}'),
-                                          ),
-
-                                          const SizedBox(width: 12),
-
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                contentText(
-                                                  title,
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.w600,
-                                                    fontSize: 16,
-                                                  ),
-                                                ),
-
-                                                if (description.isNotEmpty) ...[
-                                                  const SizedBox(height: 6),
-                                                  contentText(description),
-                                                ],
-                                              ],
+                                          contentText(
+                                            title,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 16,
                                             ),
                                           ),
+
+                                          if (description.isNotEmpty) ...[
+                                            const SizedBox(height: 6),
+                                            contentText(description),
+                                          ],
                                         ],
                                       ),
-
-                                      requirementEvidence(item),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
-                              );
-                            }).toList(),
+
+                                requirementEvidence(item),
+                              ],
+                            ),
                           ),
-                  ),
-                ],
+                        );
+                      }).toList(),
+                    ),
+            ),
+          ],
+        ),
+      ),
+
+      // ==================================
+      // SMART CHECKLIST V2
+      // ==================================
+      section(
+        title: t(
+          'Smart Checklist',
+          'Intelligente Checkliste',
+          'قائمة المهام الذكية',
+        ),
+        icon: Icons.checklist,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              t(
+                'Organize your requirements and track your progress.',
+                'Organisiere deine Anforderungen und verfolge deinen Fortschritt.',
+                'نظّم متطلبات مشروعك وتابع تقدمك في إنجاز المهام.',
               ),
             ),
 
-            // ==================================
-            // SMART CHECKLIST V2
-            // ==================================
-            section(
-              title: t(
-                'Smart Checklist',
-                'Intelligente Checkliste',
-                'قائمة المهام الذكية',
-              ),
-              icon: Icons.checklist,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    t(
-                      'Organize your requirements and track your progress.',
-                      'Organisiere deine Anforderungen und verfolge deinen Fortschritt.',
-                      'نظّم متطلبات مشروعك وتابع تقدمك في إنجاز المهام.',
-                    ),
-                  ),
+            const SizedBox(height: 12),
 
-                  const SizedBox(height: 12),
+            ElevatedButton.icon(
+              onPressed:
+                  checklistBusy ||
+                      fileActionsBusy ||
+                      isLoadingRequirements ||
+                      requirementsError != null ||
+                      requirements.isEmpty
+                  ? null
+                  : generateChecklist,
 
-                  ElevatedButton.icon(
-                    onPressed:
-                        checklistBusy ||
-                            fileActionsBusy ||
-                            isLoadingRequirements ||
-                            requirementsError != null ||
-                            requirements.isEmpty
-                        ? null
-                        : generateChecklist,
+              icon: isGeneratingChecklist
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.playlist_add),
 
-                    icon: isGeneratingChecklist
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.playlist_add),
-
-                    label: Text(
-                      isGeneratingChecklist
-                          ? t(
-                              'Generating...',
-                              'Wird erstellt...',
-                              'جارٍ الإنشاء...',
-                            )
-                          : checklist.isEmpty
-                          ? t(
-                              'Generate Checklist',
-                              'Checkliste erstellen',
-                              'إنشاء قائمة المهام',
-                            )
-                          : t(
-                              'Update Checklist',
-                              'Checkliste aktualisieren',
-                              'تحديث قائمة المهام',
-                            ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  if (checklist.isNotEmpty && checklistError == null) ...[
-                    buildChecklistProgress(completed, progress),
-
-                    const SizedBox(height: 16),
-
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.shade50,
-                        borderRadius: BorderRadius.circular(10),
+              label: Text(
+                isGeneratingChecklist
+                    ? t('Generating...', 'Wird erstellt...', 'جارٍ الإنشاء...')
+                    : checklist.isEmpty
+                    ? t(
+                        'Generate Checklist',
+                        'Checkliste erstellen',
+                        'إنشاء قائمة المهام',
+                      )
+                    : t(
+                        'Update Checklist',
+                        'Checkliste aktualisieren',
+                        'تحديث قائمة المهام',
                       ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Icon(
-                            Icons.info_outline,
-                            color: Colors.blue,
-                            size: 20,
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            if (checklist.isNotEmpty && checklistError == null) ...[
+              buildChecklistProgress(completed, progress),
+
+              const SizedBox(height: 16),
+
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.blue.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.info_outline,
+                      color: Colors.blue,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        t(
+                          'Manual completion is not an AI verification of your submission.',
+                          'Die manuelle Erledigung ist keine KI-Prüfung deiner Abgabe.',
+                          'تحديد المهمة كمكتملة يدوياً لا يعني أن الذكاء الاصطناعي تحقق من تنفيذها.',
+                        ),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  checklistFilterChip(
+                    'all',
+                    t('All', 'Alle', 'الكل'),
+                    checklist.length,
+                  ),
+                  checklistFilterChip(
+                    'pending',
+                    t('Pending', 'Offen', 'المتبقية'),
+                    checklist.length - completed,
+                  ),
+                  checklistFilterChip(
+                    'completed',
+                    t('Completed', 'Erledigt', 'المكتملة'),
+                    completed,
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 16),
+
+              Row(
+                children: [
+                  const Icon(Icons.sort, size: 18, color: Colors.deepPurple),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      t(
+                        'Sorted by priority',
+                        'Nach Priorität sortiert',
+                        'مرتبة حسب الأولوية',
+                      ),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.deepPurple,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 12),
+            ],
+
+            loadingOrError(
+              loading: isLoadingChecklist,
+              error: checklistError,
+              child: checklist.isEmpty
+                  ? Text(
+                      t(
+                        'No checklist generated yet.',
+                        'Noch keine Checkliste erstellt.',
+                        'لم يتم إنشاء قائمة المهام بعد.',
+                      ),
+                    )
+                  : filteredChecklist.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Center(
+                        child: Text(
+                          t(
+                            'No matching tasks.',
+                            'Keine passenden Aufgaben.',
+                            'لا توجد مهام مطابقة للفلتر.',
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              t(
-                                'Manual completion is not an AI verification of your submission.',
-                                'Die manuelle Erledigung ist keine KI-Prüfung deiner Abgabe.',
-                                'تحديد المهمة كمكتملة يدوياً لا يعني أن الذكاء الاصطناعي تحقق من تنفيذها.',
+                        ),
+                      ),
+                    )
+                  : Column(
+                      children: filteredChecklist
+                          .map(buildChecklistItem)
+                          .toList(),
+                    ),
+            ),
+          ],
+        ),
+      ),
+
+      // ==================================
+      // SUBMISSION CHECK
+      // ==================================
+      section(
+        title: t('Submission Check', 'Abgabeprüfung', 'فحص التسليم'),
+        icon: Icons.fact_check_outlined,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              t(
+                'Select your final submission PDF.',
+                'Wähle deine finale Abgabe-PDF.',
+                'اختاري ملف PDF النهائي للتسليم.',
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            OutlinedButton.icon(
+              onPressed: fileActionsBusy
+                  ? null
+                  : () => uploadPdf(ApiService.submissionRole),
+              icon: const Icon(Icons.upload_file),
+              label: Text(
+                isUploading
+                    ? t(
+                        'Uploading...',
+                        'Wird hochgeladen...',
+                        'جارٍ رفع الملف...',
+                      )
+                    : t(
+                        'Upload submission PDF',
+                        'Abgabe-PDF hochladen',
+                        'رفع ملف التسليم PDF',
+                      ),
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            fileSelector(
+              role: ApiService.submissionRole,
+              value: selectedSubmissionFileId,
+              onChanged: (id) {
+                setState(() {
+                  selectedSubmissionFileId = id;
+                  selectedReportFileId = id;
+                  submissionReport = null;
+                  reportError = null;
+                });
+              },
+            ),
+            const SizedBox(height: 12),
+
+            OutlinedButton.icon(
+              onPressed:
+                  fileActionsBusy ||
+                      filesError != null ||
+                      !hasFileRole(
+                        selectedSubmissionFileId,
+                        ApiService.submissionRole,
+                      )
+                  ? null
+                  : () async {
+                      final fileId = selectedSubmissionFileId;
+
+                      if (fileId == null) return;
+
+                      for (final file in files) {
+                        if (itemId(file) == fileId) {
+                          final fileName = file is Map
+                              ? (file['filename'] ??
+                                        file['name'] ??
+                                        'PDF $fileId')
+                                    .toString()
+                              : 'PDF $fileId';
+
+                          await deletePdfFile(fileId, fileName);
+                          return;
+                        }
+                      }
+                    },
+              icon: const Icon(Icons.delete_outline),
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+              label: Text(
+                t(
+                  'Delete selected PDF',
+                  'Ausgewählte PDF löschen',
+                  'حذف ملف PDF المحدد',
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            ElevatedButton.icon(
+              onPressed:
+                  fileActionsBusy ||
+                      filesError != null ||
+                      !hasFileRole(
+                        selectedSubmissionFileId,
+                        ApiService.submissionRole,
+                      )
+                  ? null
+                  : checkSubmission,
+              icon: const Icon(Icons.verified),
+              label: Text(
+                isCheckingSubmission
+                    ? t('Checking...', 'Wird geprüft...', 'جارٍ الفحص...')
+                    : t('Check Submission', 'Abgabe prüfen', 'فحص التسليم'),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            loadingOrError(
+              loading: isLoadingSubmissionResults,
+              error: submissionError,
+              child: submissionResults.isEmpty
+                  ? Text(
+                      t(
+                        'No submission results yet.',
+                        'Noch keine Prüfergebnisse.',
+                        'لا توجد نتائج فحص بعد.',
+                      ),
+                    )
+                  : Column(
+                      children: submissionResults.map((item) {
+                        final status = getResultStatus(item);
+
+                        final feedback = getResultFeedback(item);
+
+                        return Card(
+                          child: ListTile(
+                            leading: const Icon(
+                              Icons.assignment_turned_in,
+                              color: Colors.deepPurple,
+                            ),
+                            title: Text(displayText(status)),
+                            subtitle: contentText(feedback),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+            ),
+          ],
+        ),
+      ),
+
+      // ==================================
+      // FINAL REPORT
+      // ==================================
+      section(
+        title: t('Final Report', 'Abschlussbericht', 'التقرير النهائي'),
+        icon: Icons.description_outlined,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            reportFileSelector(),
+
+            const SizedBox(height: 12),
+
+            ElevatedButton.icon(
+              onPressed:
+                  fileActionsBusy ||
+                      filesError != null ||
+                      !hasReportFile(selectedReportFileId)
+                  ? null
+                  : loadReport,
+              icon: const Icon(Icons.summarize_outlined),
+              label: Text(
+                isLoadingReport
+                    ? t(
+                        'Loading report...',
+                        'Bericht wird geladen...',
+                        'جارٍ تحميل التقرير...',
+                      )
+                    : t(
+                        'View Final Report',
+                        'Abschlussbericht anzeigen',
+                        'عرض التقرير النهائي',
+                      ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            if (reportError != null)
+              Text(reportError!, style: const TextStyle(color: Colors.red)),
+
+            if (submissionReport != null) buildReport(submissionReport),
+          ],
+        ),
+      ),
+    ];
+
+    return DefaultTabController(
+      length: 5,
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF7F7FB),
+
+        appBar: AppBar(
+          title: Text(widget.projectTitle, overflow: TextOverflow.ellipsis),
+          backgroundColor: Colors.deepPurple,
+          foregroundColor: Colors.white,
+
+          actions: [
+            languageMenu(),
+
+            IconButton(
+              tooltip: t('Refresh', 'Aktualisieren', 'تحديث'),
+              icon: const Icon(Icons.refresh),
+              onPressed: () => refreshAll(forceRefresh: true),
+            ),
+          ],
+        ),
+
+        body: SafeArea(
+          child: Column(
+            children: [
+              // PROJECT HEADER
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(20),
+                color: Theme.of(context).colorScheme.surface,
+
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.projectTitle,
+                      style: const TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+
+                    const SizedBox(height: 8),
+
+                    Text(
+                      t(
+                        'Manage your project in one workspace.',
+                        'Verwalte dein Projekt an einem Ort.',
+                        'أديري مشروعك من مكان واحد.',
+                      ),
+                    ),
+
+                    if (isTranslating && _currentLanguage != 'en') ...[
+                      const SizedBox(height: 12),
+                      const LinearProgressIndicator(),
+                      const SizedBox(height: 6),
+
+                      Text(
+                        t(
+                          'Translating content...',
+                          'Inhalte werden übersetzt...',
+                          'جارٍ ترجمة المحتوى...',
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+              // PROJECT NAVIGATION
+              Material(
+                color: Theme.of(context).colorScheme.surface,
+
+                child: TabBar(
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
+
+                  labelColor: Colors.deepPurple,
+                  unselectedLabelColor: Theme.of(
+                    context,
+                  ).colorScheme.onSurfaceVariant,
+
+                  indicatorColor: Colors.deepPurple,
+                  indicatorWeight: 3,
+
+                  tabs: [
+                    Tab(
+                      icon: const Icon(Icons.folder_outlined),
+                      text: t('Files', 'Dateien', 'الملفات'),
+                    ),
+
+                    Tab(
+                      icon: const Icon(Icons.auto_awesome),
+                      text: t('Requirements', 'Anforderungen', 'المتطلبات'),
+                    ),
+
+                    Tab(
+                      icon: const Icon(Icons.checklist),
+                      text: t('Checklist', 'Checkliste', 'المهام'),
+                    ),
+
+                    Tab(
+                      icon: const Icon(Icons.fact_check_outlined),
+                      text: t('Submission', 'Abgabe', 'التسليم'),
+                    ),
+
+                    Tab(
+                      icon: const Icon(Icons.analytics_outlined),
+                      text: t('Report', 'Bericht', 'التقرير'),
+                    ),
+                  ],
+                ),
+              ),
+
+              // GLOBAL OPERATION INDICATOR
+              if (fileActionsBusy || checklistBusy)
+                const LinearProgressIndicator(minHeight: 3),
+
+              // TAB CONTENT
+              Expanded(
+                child: TabBarView(
+                  children: List.generate(sections.length, (index) {
+                    return RefreshIndicator(
+                      onRefresh: () => refreshAll(forceRefresh: true),
+
+                      child: ListView(
+                        key: PageStorageKey<String>(
+                          'project-${widget.projectId}-tab-$index',
+                        ),
+
+                        physics: const AlwaysScrollableScrollPhysics(),
+
+                        padding: const EdgeInsets.all(16),
+
+                        children: [
+                          Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 1100),
+
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    buildGuidance(index),
+                                    sections[index],
+                                  ],
+                                ),
                               ),
-                              style: const TextStyle(fontSize: 12),
                             ),
                           ),
                         ],
                       ),
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        checklistFilterChip(
-                          'all',
-                          t('All', 'Alle', 'الكل'),
-                          checklist.length,
-                        ),
-                        checklistFilterChip(
-                          'pending',
-                          t('Pending', 'Offen', 'المتبقية'),
-                          checklist.length - completed,
-                        ),
-                        checklistFilterChip(
-                          'completed',
-                          t('Completed', 'Erledigt', 'المكتملة'),
-                          completed,
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.sort,
-                          size: 18,
-                          color: Colors.deepPurple,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            t(
-                              'Sorted by priority',
-                              'Nach Priorität sortiert',
-                              'مرتبة حسب الأولوية',
-                            ),
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.deepPurple,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 12),
-                  ],
-
-                  loadingOrError(
-                    loading: isLoadingChecklist,
-                    error: checklistError,
-                    child: checklist.isEmpty
-                        ? Text(
-                            t(
-                              'No checklist generated yet.',
-                              'Noch keine Checkliste erstellt.',
-                              'لم يتم إنشاء قائمة المهام بعد.',
-                            ),
-                          )
-                        : filteredChecklist.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Center(
-                              child: Text(
-                                t(
-                                  'No matching tasks.',
-                                  'Keine passenden Aufgaben.',
-                                  'لا توجد مهام مطابقة للفلتر.',
-                                ),
-                              ),
-                            ),
-                          )
-                        : Column(
-                            children: filteredChecklist
-                                .map(buildChecklistItem)
-                                .toList(),
-                          ),
-                  ),
-                ],
+                    );
+                  }),
+                ),
               ),
-            ),
-
-            // ==================================
-            // SUBMISSION CHECK
-            // ==================================
-            section(
-              title: t('Submission Check', 'Abgabeprüfung', 'فحص التسليم'),
-              icon: Icons.fact_check_outlined,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    t(
-                      'Select your final submission PDF.',
-                      'Wähle deine finale Abgabe-PDF.',
-                      'اختاري ملف PDF النهائي للتسليم.',
-                    ),
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  OutlinedButton.icon(
-                    onPressed: fileActionsBusy
-                        ? null
-                        : () => uploadPdf(ApiService.submissionRole),
-                    icon: const Icon(Icons.upload_file),
-                    label: Text(
-                      isUploading
-                          ? t(
-                              'Uploading...',
-                              'Wird hochgeladen...',
-                              'جارٍ رفع الملف...',
-                            )
-                          : t(
-                              'Upload submission PDF',
-                              'Abgabe-PDF hochladen',
-                              'رفع ملف التسليم PDF',
-                            ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  fileSelector(
-                    role: ApiService.submissionRole,
-                    value: selectedSubmissionFileId,
-                    onChanged: (id) {
-                      setState(() {
-                        selectedSubmissionFileId = id;
-                        selectedReportFileId = id;
-                        submissionReport = null;
-                        reportError = null;
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 12),
-
-                  OutlinedButton.icon(
-                    onPressed:
-                        fileActionsBusy ||
-                            filesError != null ||
-                            !hasFileRole(
-                              selectedSubmissionFileId,
-                              ApiService.submissionRole,
-                            )
-                        ? null
-                        : () async {
-                            final fileId = selectedSubmissionFileId;
-
-                            if (fileId == null) return;
-
-                            for (final file in files) {
-                              if (itemId(file) == fileId) {
-                                final fileName = file is Map
-                                    ? (file['filename'] ??
-                                              file['name'] ??
-                                              'PDF $fileId')
-                                          .toString()
-                                    : 'PDF $fileId';
-
-                                await deletePdfFile(fileId, fileName);
-                                return;
-                              }
-                            }
-                          },
-                    icon: const Icon(Icons.delete_outline),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.red,
-                    ),
-                    label: Text(
-                      t(
-                        'Delete selected PDF',
-                        'Ausgewählte PDF löschen',
-                        'حذف ملف PDF المحدد',
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  ElevatedButton.icon(
-                    onPressed:
-                        fileActionsBusy ||
-                            filesError != null ||
-                            !hasFileRole(
-                              selectedSubmissionFileId,
-                              ApiService.submissionRole,
-                            )
-                        ? null
-                        : checkSubmission,
-                    icon: const Icon(Icons.verified),
-                    label: Text(
-                      isCheckingSubmission
-                          ? t('Checking...', 'Wird geprüft...', 'جارٍ الفحص...')
-                          : t(
-                              'Check Submission',
-                              'Abgabe prüfen',
-                              'فحص التسليم',
-                            ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  loadingOrError(
-                    loading: isLoadingSubmissionResults,
-                    error: submissionError,
-                    child: submissionResults.isEmpty
-                        ? Text(
-                            t(
-                              'No submission results yet.',
-                              'Noch keine Prüfergebnisse.',
-                              'لا توجد نتائج فحص بعد.',
-                            ),
-                          )
-                        : Column(
-                            children: submissionResults.map((item) {
-                              final status = getResultStatus(item);
-
-                              final feedback = getResultFeedback(item);
-
-                              return Card(
-                                child: ListTile(
-                                  leading: const Icon(
-                                    Icons.assignment_turned_in,
-                                    color: Colors.deepPurple,
-                                  ),
-                                  title: Text(displayText(status)),
-                                  subtitle: contentText(feedback),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-
-            // ==================================
-            // FINAL REPORT
-            // ==================================
-            section(
-              title: t('Final Report', 'Abschlussbericht', 'التقرير النهائي'),
-              icon: Icons.description_outlined,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  reportFileSelector(),
-
-                  const SizedBox(height: 12),
-
-                  ElevatedButton.icon(
-                    onPressed:
-                        fileActionsBusy ||
-                            filesError != null ||
-                            !hasReportFile(selectedReportFileId)
-                        ? null
-                        : loadReport,
-                    icon: const Icon(Icons.summarize_outlined),
-                    label: Text(
-                      isLoadingReport
-                          ? t(
-                              'Loading report...',
-                              'Bericht wird geladen...',
-                              'جارٍ تحميل التقرير...',
-                            )
-                          : t(
-                              'View Final Report',
-                              'Abschlussbericht anzeigen',
-                              'عرض التقرير النهائي',
-                            ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  if (reportError != null)
-                    Text(
-                      reportError!,
-                      style: const TextStyle(color: Colors.red),
-                    ),
-
-                  if (submissionReport != null) buildReport(submissionReport),
-                ],
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -3354,6 +3562,9 @@ class _ProjectDetailsScreenState extends State<ProjectDetailsScreen> {
       key: ValueKey('report-${result['file_id']}-${result['id']}'),
       margin: const EdgeInsets.only(bottom: 10),
       child: ExpansionTile(
+        key: PageStorageKey<String>(
+          'report-expansion-${widget.projectId}-${result['file_id']}-${result['id']}',
+        ),
         leading: Icon(reportStatusIcon(status), color: color),
         title: Text(
           '${t('Requirement', 'Anforderung', 'المتطلب')} #$requirementId',

@@ -4,8 +4,9 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart' as picker;
 import 'package:http/http.dart' as http;
 import 'error_handler.dart';
-
 import 'auth_storage.dart';
+import 'project_cache.dart';
+import 'package:flutter/foundation.dart';
 
 class ApiService {
   // =====================================
@@ -17,12 +18,44 @@ class ApiService {
     defaultValue: 'https://unibrief-1.onrender.com',
   );
   static const Duration defaultTimeout = Duration(seconds: 45);
+  static const Duration submissionTimeout = Duration(minutes: 10);
 
   static const Duration aiTimeout = Duration(minutes: 3);
 
   static const Duration uploadTimeout = Duration(minutes: 3);
 
   static Future<String?>? _refreshInProgress;
+  static int _sessionGeneration = 0;
+
+  static final Set<String> _sessionTokens = {};
+
+  static bool _sessionClosing = false;
+
+  static void _resetSession() {
+    _sessionGeneration++;
+    _sessionTokens.clear();
+    clearCache();
+  }
+
+  static void _ensureSession(int generation) {
+    if (_sessionClosing || generation != _sessionGeneration) {
+      throw const SessionExpiredException();
+    }
+  }
+
+  static http.Client _client = http.Client();
+
+  @visibleForTesting
+  static void setHttpClientForTesting(http.Client client) {
+    _client.close();
+    _client = client;
+  }
+
+  @visibleForTesting
+  static void resetHttpClientForTesting() {
+    _client.close();
+    _client = http.Client();
+  }
 
   // =====================================
   // HEADERS
@@ -38,7 +71,7 @@ class ApiService {
   static Future<void> deletePdf(String token, int projectId, int fileId) async {
     final response = await _authorizedRequest(
       token,
-      (activeToken) => http
+      (activeToken) => _client
           .delete(
             Uri.parse('$baseUrl/projects/$projectId/files/$fileId'),
             headers: _headers(activeToken),
@@ -47,6 +80,8 @@ class ApiService {
     );
 
     _decode(response);
+
+    ProjectCache.instance.invalidateProject(projectId);
   }
 
   static List<dynamic> _asList(dynamic data) {
@@ -103,6 +138,9 @@ class ApiService {
   // =====================================
 
   static Future<void> saveLoginTokens(dynamic response) async {
+    if (_sessionClosing) {
+      throw const SessionExpiredException();
+    }
     if (response is! Map) {
       throw Exception('Invalid login response');
     }
@@ -114,33 +152,65 @@ class ApiService {
       throw Exception('Access token is missing');
     }
 
-    if (refreshToken is String && refreshToken.isNotEmpty) {
-      await AuthStorage.saveTokens(
-        accessToken: accessToken,
-        refreshToken: refreshToken,
-      );
-    } else {
+    _sessionClosing = true;
+    _resetSession();
+
+    try {
+      try {
+        await _refreshInProgress;
+      } catch (_) {
+        // Continue after a failed refresh.
+      }
+
       await AuthStorage.clearTokens();
-      await AuthStorage.saveToken(accessToken);
+
+      if (refreshToken is String && refreshToken.isNotEmpty) {
+        await AuthStorage.saveTokens(
+          accessToken: accessToken,
+          refreshToken: refreshToken,
+        );
+      } else {
+        await AuthStorage.saveToken(accessToken);
+      }
+
+      _sessionTokens.add(accessToken);
+    } catch (_) {
+      _resetSession();
+      await AuthStorage.clearTokens();
+      rethrow;
+    } finally {
+      _sessionClosing = false;
     }
   }
-
   // =====================================
   // REFRESH TOKEN
   // =====================================
 
   static Future<String?> refreshAccessToken() async {
+    final generation = _sessionGeneration;
+
+    _ensureSession(generation);
+
     final existing = _refreshInProgress;
 
     if (existing != null) {
-      return existing;
+      final result = await existing;
+
+      _ensureSession(generation);
+
+      return result;
     }
 
-    final operation = _performTokenRefresh();
+    final operation = _performTokenRefresh(generation);
+
     _refreshInProgress = operation;
 
     try {
-      return await operation;
+      final result = await operation;
+
+      _ensureSession(generation);
+
+      return result;
     } finally {
       if (identical(_refreshInProgress, operation)) {
         _refreshInProgress = null;
@@ -148,14 +218,18 @@ class ApiService {
     }
   }
 
-  static Future<String?> _performTokenRefresh() async {
+  static Future<String?> _performTokenRefresh(int generation) async {
+    _ensureSession(generation);
+
     final refreshToken = await AuthStorage.getRefreshToken();
+
+    _ensureSession(generation);
 
     if (refreshToken == null || refreshToken.isEmpty) {
       return null;
     }
 
-    final response = await http
+    final response = await _client
         .post(
           Uri.parse('$baseUrl/refresh'),
           headers: {'Content-Type': 'application/json'},
@@ -163,8 +237,18 @@ class ApiService {
         )
         .timeout(defaultTimeout);
 
+    _ensureSession(generation);
+
     if (response.statusCode == 401) {
-      await AuthStorage.clearTokens();
+      _sessionClosing = true;
+      _resetSession();
+
+      try {
+        await AuthStorage.clearTokens();
+      } finally {
+        _sessionClosing = false;
+      }
+
       return null;
     }
 
@@ -181,6 +265,8 @@ class ApiService {
       throw Exception('Invalid access token');
     }
 
+    _ensureSession(generation);
+
     if (newRefreshToken is String && newRefreshToken.isNotEmpty) {
       await AuthStorage.saveTokens(
         accessToken: accessToken,
@@ -189,6 +275,12 @@ class ApiService {
     } else {
       await AuthStorage.saveToken(accessToken);
     }
+
+    _ensureSession(generation);
+
+    _sessionTokens.add(accessToken);
+
+    clearCache();
 
     return accessToken;
   }
@@ -201,32 +293,63 @@ class ApiService {
     String token,
     Future<http.Response> Function(String) send,
   ) async {
-    final storedToken = await AuthStorage.getToken();
+    final generation = _sessionGeneration;
 
-    var activeToken = storedToken ?? token;
+    _ensureSession(generation);
 
-    if (activeToken.isEmpty) {
-      final refreshed = await refreshAccessToken();
-
-      if (refreshed == null) {
-        throw const SessionExpiredException();
-      }
-
-      activeToken = refreshed;
+    if (!_sessionTokens.contains(token)) {
+      throw const SessionExpiredException();
     }
 
+    final pendingRefresh = _refreshInProgress;
+
+    if (pendingRefresh != null) {
+      await pendingRefresh;
+
+      _ensureSession(generation);
+    }
+
+    final storedToken = await AuthStorage.getToken();
+
+    _ensureSession(generation);
+
+    if (storedToken == null ||
+        storedToken.isEmpty ||
+        !_sessionTokens.contains(storedToken)) {
+      throw const SessionExpiredException();
+    }
+
+    var activeToken = storedToken;
+
     var response = await send(activeToken);
+
+    _ensureSession(generation);
 
     if (response.statusCode != 401) {
       return response;
     }
 
+    final currentRefresh = _refreshInProgress;
+
+    if (currentRefresh != null) {
+      await currentRefresh;
+
+      _ensureSession(generation);
+    }
+
     final latestToken = await AuthStorage.getToken();
+
+    _ensureSession(generation);
 
     if (latestToken != null &&
         latestToken.isNotEmpty &&
-        latestToken != activeToken) {
-      response = await send(latestToken);
+        latestToken != activeToken &&
+        _sessionTokens.contains(latestToken)) {
+      activeToken = latestToken;
+
+      response = await send(activeToken);
+
+      _ensureSession(generation);
 
       if (response.statusCode != 401) {
         return response;
@@ -235,13 +358,18 @@ class ApiService {
 
     final refreshed = await refreshAccessToken();
 
-    if (refreshed == null) {
+    _ensureSession(generation);
+
+    if (refreshed == null || !_sessionTokens.contains(refreshed)) {
       throw const SessionExpiredException();
     }
 
-    return send(refreshed);
-  }
+    response = await send(refreshed);
 
+    _ensureSession(generation);
+
+    return response;
+  }
   // =====================================
   // HTTP METHODS
   // =====================================
@@ -253,7 +381,7 @@ class ApiService {
   }) {
     return _authorizedRequest(
       token,
-      (activeToken) => http
+      (activeToken) => _client
           .get(Uri.parse('$baseUrl$path'), headers: _headers(activeToken))
           .timeout(timeout),
     );
@@ -267,7 +395,7 @@ class ApiService {
   }) {
     return _authorizedRequest(
       token,
-      (activeToken) => http
+      (activeToken) => _client
           .post(
             Uri.parse('$baseUrl$path'),
             headers: _headers(activeToken),
@@ -284,7 +412,7 @@ class ApiService {
   }) {
     return _authorizedRequest(
       token,
-      (activeToken) => http
+      (activeToken) => _client
           .patch(
             Uri.parse('$baseUrl$path'),
             headers: _headers(activeToken),
@@ -297,7 +425,7 @@ class ApiService {
   static Future<http.Response> _delete(String path, String token) {
     return _authorizedRequest(
       token,
-      (activeToken) => http
+      (activeToken) => _client
           .delete(Uri.parse('$baseUrl$path'), headers: _headers(activeToken))
           .timeout(defaultTimeout),
     );
@@ -312,14 +440,91 @@ class ApiService {
     return _asList(_decode(response));
   }
 
+  static Future<List<dynamic>> _getCachedList({
+    required String token,
+    required String path,
+    required String cacheKey,
+    bool forceRefresh = false,
+  }) async {
+    final generation = _sessionGeneration;
+
+    _ensureSession(generation);
+
+    if (!_sessionTokens.contains(token)) {
+      throw const SessionExpiredException();
+    }
+
+    final pendingRefresh = _refreshInProgress;
+
+    if (pendingRefresh != null) {
+      await pendingRefresh;
+      _ensureSession(generation);
+    }
+
+    final activeToken = await AuthStorage.getToken();
+
+    _ensureSession(generation);
+
+    if (activeToken == null || !_sessionTokens.contains(activeToken)) {
+      throw const SessionExpiredException();
+    }
+
+    final cache = ProjectCache.instance;
+    final scope = 'session:$generation';
+
+    cache.setSession(scope);
+
+    if (!forceRefresh) {
+      final cached = cache.get<List<dynamic>>(cacheKey);
+
+      if (cached != null) {
+        return List<dynamic>.from(jsonDecode(jsonEncode(cached)) as List);
+      }
+    }
+
+    final revision = cache.revision;
+
+    final result = await _getList(path, token, forceRefresh: true);
+
+    _ensureSession(generation);
+
+    if (cache.revision == revision && cache.belongsToSession(scope)) {
+      cache.set(cacheKey, jsonDecode(jsonEncode(result)));
+    }
+
+    return result;
+  }
+
   static void clearCache() {
-    // No local response cache.
+    ProjectCache.instance.clear();
   }
 
-  static List<dynamic>? getCachedProjects(String token) {
-    return null;
-  }
+  static Future<List<dynamic>?> getCachedProjects(String token) async {
+    final generation = _sessionGeneration;
+    final cache = ProjectCache.instance;
+    final revision = cache.revision;
 
+    if (_sessionClosing || !_sessionTokens.contains(token)) {
+      return null;
+    }
+
+    final activeToken = await AuthStorage.getToken();
+
+    if (_sessionClosing ||
+        generation != _sessionGeneration ||
+        activeToken == null ||
+        !_sessionTokens.contains(activeToken) ||
+        cache.revision != revision ||
+        !cache.belongsToSession('session:$generation')) {
+      return null;
+    }
+
+    final cached = cache.get<List<dynamic>>(ProjectCache.projectsKey);
+
+    if (cached == null) return null;
+
+    return List<dynamic>.from(jsonDecode(jsonEncode(cached)) as List);
+  }
   // =====================================
   // REGISTER
   // =====================================
@@ -329,7 +534,7 @@ class ApiService {
     required String email,
     required String password,
   }) async {
-    final response = await http
+    final response = await _client
         .post(
           Uri.parse('$baseUrl/register'),
           headers: {'Content-Type': 'application/json'},
@@ -350,7 +555,11 @@ class ApiService {
   // =====================================
 
   static Future<dynamic> login(String email, String password) async {
-    final response = await http
+    final generation = _sessionGeneration;
+
+    _ensureSession(generation);
+
+    final response = await _client
         .post(
           Uri.parse('$baseUrl/login'),
           headers: {'Content-Type': 'application/json'},
@@ -358,13 +567,14 @@ class ApiService {
         )
         .timeout(defaultTimeout);
 
+    _ensureSession(generation);
+
     final data = _decode(response);
 
     await saveLoginTokens(data);
 
     return data;
   }
-
   // =====================================
   // CURRENT USER
   // =====================================
@@ -378,17 +588,26 @@ class ApiService {
   // =====================================
 
   static Future<String?> restoreSession() async {
+    final generation = _sessionGeneration;
+
+    _ensureSession(generation);
+
     var accessToken = await AuthStorage.getToken();
+
+    _ensureSession(generation);
 
     final refreshToken = await AuthStorage.getRefreshToken();
 
+    _ensureSession(generation);
+
     if ((accessToken == null || accessToken.isEmpty) &&
         (refreshToken == null || refreshToken.isEmpty)) {
+      _resetSession();
       return null;
     }
 
     Future<http.Response> validateToken(String token) {
-      return http
+      return _client
           .get(Uri.parse('$baseUrl/me'), headers: _headers(token))
           .timeout(defaultTimeout);
     }
@@ -396,71 +615,114 @@ class ApiService {
     if (accessToken != null && accessToken.isNotEmpty) {
       final response = await validateToken(accessToken);
 
+      _ensureSession(generation);
+
       if (response.statusCode != 401) {
         _decode(response);
+
+        _sessionTokens.add(accessToken);
+
         return accessToken;
       }
     }
 
-    accessToken = await refreshAccessToken();
+    try {
+      accessToken = await refreshAccessToken();
+    } on SessionExpiredException {
+      if (generation != _sessionGeneration &&
+          !_sessionClosing &&
+          _sessionTokens.isEmpty) {
+        return null;
+      }
+
+      rethrow;
+    }
+
+    _ensureSession(generation);
 
     if (accessToken == null || accessToken.isEmpty) {
+      _resetSession();
       await AuthStorage.clearTokens();
+
       return null;
     }
 
     final response = await validateToken(accessToken);
 
+    _ensureSession(generation);
+
     if (response.statusCode == 401) {
+      _resetSession();
       await AuthStorage.clearTokens();
+
       return null;
     }
 
     _decode(response);
 
+    _sessionTokens.add(accessToken);
+
     return accessToken;
   }
-
   // =====================================
   // DELETE ACCOUNT
   // =====================================
 
   static Future<void> deleteAccount(String token) async {
+    final generation = _sessionGeneration;
+
+    _ensureSession(generation);
+
     final response = await _authorizedRequest(
       token,
-      (activeToken) => http
+      (activeToken) => _client
           .delete(Uri.parse('$baseUrl/me'), headers: _headers(activeToken))
           .timeout(uploadTimeout),
     );
 
+    _ensureSession(generation);
+
     _decode(response);
 
+    _sessionClosing = true;
+    _resetSession();
+
     try {
-      await _refreshInProgress;
-    } catch (_) {
-      // Continue local cleanup after successful deletion.
+      try {
+        await _refreshInProgress;
+      } catch (_) {
+        // Continue cleanup after successful deletion.
+      }
+
+      await AuthStorage.clearTokens();
+    } finally {
+      _resetSession();
+      _sessionClosing = false;
     }
-
-    await AuthStorage.clearTokens();
-    clearCache();
   }
-
   // =====================================
   // LOGOUT
   // =====================================
 
   static Future<void> logout() async {
-    try {
-      await _refreshInProgress;
-    } catch (_) {
-      // Continue logout even if refresh failed.
+    if (_sessionClosing) {
+      throw const SessionExpiredException();
     }
 
-    final refreshToken = await AuthStorage.getRefreshToken();
+    _sessionClosing = true;
+    _resetSession();
 
     try {
+      try {
+        await _refreshInProgress;
+      } catch (_) {
+        // Continue logout even if refresh failed.
+      }
+
+      final refreshToken = await AuthStorage.getRefreshToken();
+
       if (refreshToken != null && refreshToken.isNotEmpty) {
-        await http
+        await _client
             .post(
               Uri.parse('$baseUrl/logout'),
               headers: {'Content-Type': 'application/json'},
@@ -469,11 +731,14 @@ class ApiService {
             .timeout(defaultTimeout);
       }
     } finally {
-      await AuthStorage.clearTokens();
-      clearCache();
+      try {
+        await AuthStorage.clearTokens();
+      } finally {
+        _resetSession();
+        _sessionClosing = false;
+      }
     }
   }
-
   // =====================================
   // PROJECTS
   // =====================================
@@ -481,8 +746,49 @@ class ApiService {
   static Future<List<dynamic>> getProjects(
     String token, {
     bool forceRefresh = false,
-  }) {
-    return _getList('/projects', token, forceRefresh: forceRefresh);
+  }) async {
+    final generation = _sessionGeneration;
+
+    _ensureSession(generation);
+
+    if (!_sessionTokens.contains(token)) {
+      throw const SessionExpiredException();
+    }
+
+    final cache = ProjectCache.instance;
+    final scope = 'session:$generation';
+
+    if (!forceRefresh) {
+      final cached = await getCachedProjects(token);
+
+      _ensureSession(generation);
+
+      if (cached != null) {
+        return cached;
+      }
+    }
+
+    cache.setSession(scope);
+
+    final revision = cache.revision;
+
+    final result = await _getList('/projects', token, forceRefresh: true);
+
+    _ensureSession(generation);
+
+    final activeToken = await AuthStorage.getToken();
+
+    _ensureSession(generation);
+
+    if (activeToken == null || !_sessionTokens.contains(activeToken)) {
+      throw const SessionExpiredException();
+    }
+
+    if (cache.revision == revision && cache.belongsToSession(scope)) {
+      cache.set(ProjectCache.projectsKey, jsonDecode(jsonEncode(result)));
+    }
+
+    return result;
   }
 
   static Future<dynamic> createProject(
@@ -496,7 +802,11 @@ class ApiService {
       body: {'title': title, 'description': description},
     );
 
-    return _decode(response);
+    final result = _decode(response);
+
+    ProjectCache.instance.invalidate(ProjectCache.projectsKey);
+
+    return result;
   }
 
   static Future<dynamic> updateProject(
@@ -511,13 +821,25 @@ class ApiService {
       body: {'title': title, 'description': description},
     );
 
-    return _decode(response);
+    final result = _decode(response);
+
+    ProjectCache.instance.invalidate(ProjectCache.projectsKey);
+
+    ProjectCache.instance.invalidateProject(projectId);
+
+    return result;
   }
 
   static Future<dynamic> deleteProject(String token, int projectId) async {
     final response = await _delete('/projects/$projectId', token);
 
-    return _decode(response);
+    final result = _decode(response);
+
+    ProjectCache.instance.invalidate(ProjectCache.projectsKey);
+
+    ProjectCache.instance.invalidateProject(projectId);
+
+    return result;
   }
 
   // =====================================
@@ -550,9 +872,10 @@ class ApiService {
     int projectId, {
     bool forceRefresh = false,
   }) async {
-    final files = await _getList(
-      '/projects/$projectId/files',
-      token,
+    final files = await _getCachedList(
+      token: token,
+      path: '/projects/$projectId/files',
+      cacheKey: ProjectCache.filesKey(projectId),
       forceRefresh: forceRefresh,
     );
 
@@ -622,9 +945,12 @@ class ApiService {
 
     final response = await _authorizedRequest(token, sendUpload);
 
-    return _decode(response);
-  }
+    final result = _decode(response);
 
+    ProjectCache.instance.invalidateProject(projectId);
+
+    return result;
+  }
   // =====================================
   // UPDATE FILE ROLE
   // =====================================
@@ -645,7 +971,11 @@ class ApiService {
       body: {'file_role': fileRole},
     );
 
-    return _decode(response);
+    final result = _decode(response);
+
+    ProjectCache.instance.invalidateProject(projectId);
+
+    return result;
   }
 
   // =====================================
@@ -680,7 +1010,11 @@ class ApiService {
       timeout: aiTimeout,
     );
 
-    return _decode(response);
+    final result = _decode(response);
+
+    ProjectCache.instance.invalidateProject(projectId);
+
+    return result;
   }
 
   // =====================================
@@ -698,7 +1032,11 @@ class ApiService {
       timeout: aiTimeout,
     );
 
-    return _decode(response);
+    final result = _decode(response);
+
+    ProjectCache.instance.invalidateProject(projectId);
+
+    return result;
   }
 
   // =====================================
@@ -710,9 +1048,10 @@ class ApiService {
     int projectId, {
     bool forceRefresh = false,
   }) {
-    return _getList(
-      '/projects/$projectId/requirements',
-      token,
+    return _getCachedList(
+      token: token,
+      path: '/projects/$projectId/requirements',
+      cacheKey: ProjectCache.requirementsKey(projectId),
       forceRefresh: forceRefresh,
     );
   }
@@ -731,7 +1070,11 @@ class ApiService {
       timeout: aiTimeout,
     );
 
-    return _asList(_decode(response));
+    final result = _asList(_decode(response));
+
+    ProjectCache.instance.invalidate(ProjectCache.checklistKey(projectId));
+
+    return result;
   }
 
   // =====================================
@@ -743,9 +1086,10 @@ class ApiService {
     int projectId, {
     bool forceRefresh = false,
   }) {
-    return _getList(
-      '/projects/$projectId/checklist',
-      token,
+    return _getCachedList(
+      token: token,
+      path: '/projects/$projectId/checklist',
+      cacheKey: ProjectCache.checklistKey(projectId),
       forceRefresh: forceRefresh,
     );
   }
@@ -765,7 +1109,10 @@ class ApiService {
       body: {'completed': completed},
     );
 
-    return _decode(response);
+    final result = _decode(response);
+
+    ProjectCache.instance.clearEntries();
+    return result;
   }
 
   // =====================================
@@ -780,10 +1127,14 @@ class ApiService {
     final response = await _post(
       '/projects/$projectId/submission/$fileId/check',
       token,
-      timeout: aiTimeout,
+      timeout: submissionTimeout,
     );
 
-    return _decode(response);
+    final result = _decode(response);
+
+    ProjectCache.instance.invalidateProject(projectId);
+
+    return result;
   }
 
   // =====================================
@@ -795,13 +1146,13 @@ class ApiService {
     int projectId, {
     bool forceRefresh = false,
   }) {
-    return _getList(
-      '/projects/$projectId/submission-results',
-      token,
+    return _getCachedList(
+      token: token,
+      path: '/projects/$projectId/submission-results',
+      cacheKey: ProjectCache.submissionResultsKey(projectId),
       forceRefresh: forceRefresh,
     );
   }
-
   // =====================================
   // FINAL REPORT
   // =====================================
@@ -809,15 +1160,69 @@ class ApiService {
   static Future<dynamic> getSubmissionReport(
     String token,
     int projectId,
-    int fileId,
-  ) async {
+    int fileId, {
+    bool forceRefresh = false,
+  }) async {
+    final generation = _sessionGeneration;
+
+    _ensureSession(generation);
+
+    if (!_sessionTokens.contains(token)) {
+      throw const SessionExpiredException();
+    }
+
+    final pendingRefresh = _refreshInProgress;
+
+    if (pendingRefresh != null) {
+      await pendingRefresh;
+      _ensureSession(generation);
+    }
+
+    final activeToken = await AuthStorage.getToken();
+
+    _ensureSession(generation);
+
+    if (activeToken == null || !_sessionTokens.contains(activeToken)) {
+      throw const SessionExpiredException();
+    }
+
+    final cache = ProjectCache.instance;
+
+    final scope = 'session:$generation';
+
+    final cacheKey = ProjectCache.reportKey(projectId, fileId);
+
+    cache.setSession(scope);
+
+    if (!forceRefresh) {
+      final cached = cache.get<Map<String, dynamic>>(cacheKey);
+
+      if (cached != null) {
+        return jsonDecode(jsonEncode(cached));
+      }
+    }
+
+    final revision = cache.revision;
+
     final response = await _get(
       '/projects/$projectId/submission/$fileId/report',
       token,
       timeout: aiTimeout,
     );
 
-    return _decode(response);
+    _ensureSession(generation);
+
+    final result = _decode(response);
+
+    if (result is! Map<String, dynamic>) {
+      throw const FormatException('Invalid submission report response');
+    }
+
+    if (cache.revision == revision && cache.belongsToSession(scope)) {
+      cache.set(cacheKey, jsonDecode(jsonEncode(result)));
+    }
+
+    return result;
   }
 
   // =====================================
