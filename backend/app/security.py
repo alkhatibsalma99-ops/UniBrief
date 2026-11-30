@@ -6,7 +6,8 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
-from jose import JWTError, jwt
+import jwt
+from jwt.exceptions import InvalidTokenError
 from pwdlib import PasswordHash
 
 
@@ -90,7 +91,7 @@ def decode_access_token(token: str):
 
         return payload
 
-    except JWTError:
+    except InvalidTokenError:
         return None
 
 
